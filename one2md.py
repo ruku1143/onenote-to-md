@@ -272,11 +272,28 @@ class Store:
                         self._revlist(sp, *m.ref)
 
     def _revlist(self, sp, stp, cb):
+        """Read the revisions of one object space.
+
+        Only revisions in the default context are the live page. Revisions in any other context
+        (RevisionManifestStart7FND with a non-zero gctxid) are page-history snapshots that reuse the
+        same object ids with older content, so they are skipped rather than merged in.
+        """
         d = self.d
+        live = True
         for n in iter_list(d, stp, cb):
-            if n.id == 0x0B0:
+            i = n.id
+            if i in (0x01B, 0x01E):  # RevisionManifestStart4FND / Start6FND: default context
+                live = True
+            elif i == 0x01F:  # RevisionManifestStart7FND: Start6 fields, then gctxid
+                ctx = _xguid(d, n.off + 46)
+                live = ctx[0].int == 0 and ctx[1] == 0
+            elif i == 0x07C:  # ObjectDataEncryptionKeyV2FNDX
+                raise FormatError("password-protected section")
+            elif not live:
+                continue
+            elif i == 0x0B0:
                 self._group(sp, *n.ref)
-            elif n.id == 0x05A:
+            elif i == 0x05A:
                 sp.roots[u32(d, n.off + 20)] = _xguid(d, n.off)
 
     def _group(self, sp, stp, cb):
@@ -306,7 +323,8 @@ J_SECTION, J_PAGESERIES = 0x60007, 0x60008
 J_PAGE, J_OUTLINE, J_OE, J_RICH = 0x6000B, 0x6000C, 0x6000D, 0x6000E
 J_IMAGE, J_NUMLIST, J_OUTLINEGROUP = 0x60011, 0x60012, 0x60019
 J_TABLE, J_ROW, J_CELL, J_TITLE, J_EMBED = 0x60022, 0x60023, 0x60024, 0x6002C, 0x60035
-J_PAGEMANIFEST = 0x60037
+J_PAGEMANIFEST, J_INK = 0x60037, 0x60014
+MAX_DEPTH = 200
 
 K_ELEM, K_CONTENT = 0x24001C20, 0x24001C1F
 K_UNI, K_ASCII = 0x1C001C22, 0x1C003498
@@ -364,13 +382,13 @@ def _filetime(b):
 # ------------------------------------------------------------------ rendering
 
 _ESC = re.compile(r"([\\`*_\[\]<])")
-_LINESTART = re.compile(r"^(\s*)(#{1,6}\s|>|[-+*]\s|\d+[.)]\s)")
+_LINESTART = re.compile(r"^([ \t]*)(#{1,6}\s|>|[-+*]\s|\d+[.)]\s)", re.M)
 _CTRL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f\ufffc\ufeff]")
 
 
 class Stats:
     def __init__(self):
-        self.images = self.files = self.drawings = 0
+        self.images = self.files = self.drawings = self.other = 0
 
 
 def _clean(t):
@@ -415,23 +433,31 @@ _HYPER = re.compile('\ufddfHYPERLINK "([^"]*)"')
 
 def rich_text(sp, o, heading=False):
     """Return (markdown_text, plain_text, is_all_monospace) for a RichText object."""
+    # Run boundaries count code units of the stored text (UTF-16 units, or bytes for the ASCII
+    # form), so slice the raw bytes and decode each run; slicing the decoded str would drift by
+    # one character after every emoji or other non-BMP character.
     uni = o.props.get(K_UNI)
     if uni is not None:
-        text = bytes(uni).decode("utf-16-le", "replace")
+        raw, unit, enc = bytes(uni), 2, "utf-16-le"
     else:
-        text = bytes(o.props.get(K_ASCII) or b"").decode("cp1252", "replace")
+        raw, unit, enc = bytes(o.props.get(K_ASCII) or b""), 1, "cp1252"
+    total = len(raw) // unit
     fmts = o.props.get(K_RUNFMT) or []
     idx = o.props.get(K_RUNIDX)
     bounds = list(struct.unpack("<%dI" % (len(idx) // 4), bytes(idx))) if idx else []
+
+    def piece(a, b):
+        return raw[a * unit:b * unit].decode(enc, "replace")
+
     runs, start = [], 0
     n = max(len(fmts), 1)
     for i in range(n):
-        end = bounds[i] if i < len(bounds) else len(text)
-        end = min(max(end, start), len(text))
-        runs.append((text[start:end], _run_style(sp, fmts[i] if i < len(fmts) else None)))
+        end = bounds[i] if i < len(bounds) else total
+        end = min(max(end, start), total)
+        runs.append((piece(start, end), _run_style(sp, fmts[i] if i < len(fmts) else None)))
         start = end
-    if start < len(text):
-        runs.append((text[start:], _run_style(sp, None)))
+    if start < total:
+        runs.append((piece(start, total), _run_style(sp, None)))
 
     md, plain, link, all_mono, any_text = [], [], None, True, False
     for rtext, st in runs:
@@ -486,8 +512,9 @@ def _tag_state(rich):
 
 
 class Renderer:
-    def __init__(self, sp, stats):
+    def __init__(self, sp, stats, active=None):
         self.sp, self.stats, self.blocks = sp, stats, []
+        self.active = set() if active is None else active  # objects being rendered (cycle guard)
 
     # blocks: ("list"|"para"|"code"|"head"|"table", text)
     def add(self, kind, text):
@@ -513,6 +540,19 @@ class Renderer:
             self.node(c, depth, ldepth)
 
     def node(self, o, depth=0, ldepth=0):
+        # A well-formed page is a tree; a damaged file can link back to an ancestor. Skip such
+        # back-links and cap the depth so a bad file is reported instead of crashing the run.
+        if o.oid in self.active:
+            return
+        if len(self.active) >= MAX_DEPTH:
+            raise FormatError("page nesting too deep")
+        self.active.add(o.oid)
+        try:
+            self._node(o, depth, ldepth)
+        finally:
+            self.active.discard(o.oid)
+
+    def _node(self, o, depth, ldepth):
         j = o.jcid
         if j == J_OE:
             self.oe(o, depth, ldepth)
@@ -530,17 +570,24 @@ class Renderer:
         elif j == J_EMBED:
             self.stats.files += 1
             self.add("para", "[attachment omitted: %s]" % (_clean(_s(o.props.get(K_FILENAME))).strip() or "file"))
+        elif j == J_INK:
+            self.stats.drawings += 1
+            self.add("para", "[drawing or handwriting omitted]")
+        elif j != J_TITLE:
+            self.stats.other += 1
+            self.add("para", "[unsupported content omitted]")
 
     def oe(self, oe, depth, ldepth):
         sp = self.sp
         numbered, is_list = _is_numbered(sp, oe)
-        parts, heading, mono_line, todo = [], 0, False, None
+        parts, plains, heading, mono_line, todo = [], [], 0, False, None
         for c in _kids(sp, oe, K_CONTENT):
             if c.jcid == J_RICH:
                 heading = heading or _heading_level(sp, c)
                 md, plain, mono = rich_text(sp, c, heading=bool(heading))
                 if md.strip():
                     parts.append(md.strip("\n"))
+                    plains.append(plain.strip("\n"))
                     mono_line = mono and not is_list
                 if todo is None:
                     todo = _tag_state(c)
@@ -549,8 +596,8 @@ class Renderer:
         text = " ".join(parts)
         child_ld = ldepth
         if text.strip():
-            if mono_line:
-                self.add("code", text)
+            if mono_line:  # code block: use the plain text, Markdown escapes would show literally
+                self.add("code", " ".join(plains).replace("```", "'''"))
             elif heading:
                 self.add("head", "#" * heading + " " + text.replace("\n", " "))
             else:
@@ -567,7 +614,7 @@ class Renderer:
             self.node(c, depth + 1, child_ld)
 
     def cell_text(self, cell):
-        r = Renderer(self.sp, self.stats)
+        r = Renderer(self.sp, self.stats, self.active)
         r.container(cell)
         t = "<br>".join(b[1].replace("\n", "<br>").strip() for b in r.blocks if b[1].strip())
         return t.replace("|", "\\|")
@@ -605,7 +652,9 @@ def _page_title(sp, page_obj):
 
 def render_page(sp, stats, meta):
     pg = Page()
-    manifest = next((o for o in sp.objs.values() if o.jcid == J_PAGEMANIFEST), None)
+    manifest = sp.objs.get(sp.roots.get(1))
+    if manifest is None or manifest.jcid != J_PAGEMANIFEST:
+        manifest = next((o for o in sp.objs.values() if o.jcid == J_PAGEMANIFEST), None)
     page_obj = None
     if manifest is not None:
         for c in _kids(sp, manifest, K_CONTENT):
@@ -624,7 +673,7 @@ def render_page(sp, stats, meta):
     mt = page_obj.props.get(K_MODIFIED)
     pg.modified = _time32(bytes(mt)) if mt else ""
     r = Renderer(sp, stats)
-    kids = [c for c in _kids(sp, page_obj, K_ELEM) if c.jcid in (J_OUTLINE, J_OUTLINEGROUP, J_IMAGE, J_EMBED, J_TABLE)]
+    kids = [c for c in _kids(sp, page_obj, K_ELEM) if c.jcid != J_TITLE]
 
     def pos(o):
         def f(k):
@@ -655,7 +704,7 @@ def section_pages(store, stats):
             sp = store.spaces.get(g)
             if sp is None:
                 continue
-            pg = render_page(sp, stats, metas[i] if i < len(metas) else (metas[0] if metas else None))
+            pg = render_page(sp, stats, metas[i] if i < len(metas) else None)
             if pg:
                 yield pg
 
@@ -729,6 +778,8 @@ def main(argv=None):
         sys.exit("Input not found: %s" % src)
     if not files:
         sys.exit("No .one files found.")
+    if out.is_dir() and any(out.iterdir()):
+        print("Note: %s is not empty; pages with the same name will be overwritten.\n" % out)
     out.mkdir(parents=True, exist_ok=True)
     try:
         if out.resolve() in src.resolve().parents or out.resolve() == src.resolve():
@@ -743,12 +794,13 @@ def main(argv=None):
             n, note = convert_file(f, out, rel, stats, front=not a.no_front_matter)
             total += n
             print("%-60s %3d pages%s" % (str(Path(*rel, f.name))[:60], n, ("  (" + note + ")") if note else ""))
-        except (FormatError, struct.error, IndexError, KeyError, ValueError, OSError) as e:
+        except Exception as e:  # one unreadable section must not stop the others
             problems.append((f, str(e)))
             print("%-60s SKIPPED: %s" % (str(Path(*rel, f.name))[:60], e))
     print("\n%d pages written to %s" % (total, out))
-    if stats.images or stats.files:
-        print("Not extracted (text only): %d images, %d attached files - marked in the text." % (stats.images, stats.files))
+    if stats.images or stats.files or stats.drawings or stats.other:
+        print("Not extracted (text only), marked in the text: %d images, %d attached files, "
+              "%d drawings/handwriting, %d other items." % (stats.images, stats.files, stats.drawings, stats.other))
     if problems:
         print("%d file(s) skipped (password-protected or unreadable)." % len(problems))
     return 1 if problems and not total else 0
