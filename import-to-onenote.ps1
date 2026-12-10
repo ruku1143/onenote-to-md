@@ -95,7 +95,7 @@ function Merge-Defs([xml]$doc, [xml]$existing, [string]$defName, [string]$refXPa
 $nbId = ''
 $on.OpenHierarchy($Notebook, '', [ref]$nbId, $cftNotebook)
 $groupIds = @{}
-$done = 0; $failed = @(); $metaSkipped = 0
+$done = 0; $failed = @(); $metaSkipped = 0; $simplified = @()
 
 foreach ($sec in $manifest.sections) {
     $parent = $nbId; $key = ''
@@ -124,7 +124,26 @@ foreach ($sec in $manifest.sections) {
             Merge-Defs $doc $existing 'QuickStyleDef' '//one:OE[@quickStyleIndex]' 'quickStyleIndex'
             Merge-Defs $doc $existing 'TagDef' '//one:Tag[@index]' 'index'
             $doc.DocumentElement.SetAttribute('ID', $pageId)
-            $on.UpdatePageContent($doc.OuterXml)
+            try {
+                $on.UpdatePageContent($doc.OuterXml)
+            } catch {
+                # Retry once without images and paragraph alignment, so one odd picture
+                # does not cost the whole page's text.
+                $nsm = New-Object Xml.XmlNamespaceManager($doc.NameTable); $nsm.AddNamespace('one', $ns)
+                $changed = $false
+                foreach ($img in @($doc.SelectNodes('//one:Image', $nsm))) {
+                    $t = $doc.CreateElement('one', 'T', $ns)
+                    [void]$t.AppendChild($doc.CreateCDataSection('[image could not be imported]'))
+                    [void]$img.ParentNode.ReplaceChild($t, $img); $changed = $true
+                }
+                foreach ($oe in @($doc.SelectNodes('//one:OE[@alignment]', $nsm))) {
+                    $oe.RemoveAttribute('alignment'); $changed = $true
+                }
+                if (-not $changed) { throw }
+                $on.UpdatePageContent($doc.OuterXml)
+                $simplified += $pg.title
+                Write-Warning "Page '$($pg.title)': imported without its images/alignment ($($_.Exception.Message))"
+            }
             $done++
         } catch {
             $failed += "$($pg.title): $($_.Exception.Message)"
@@ -149,6 +168,7 @@ foreach ($sec in $manifest.sections) {
 
 Write-Host ""
 Write-Host "$done of $total pages imported into $Notebook"
+if ($simplified.Count) { Write-Host "$($simplified.Count) pages were imported without their images/alignment (see warnings above)." }
 if ($metaSkipped) { Write-Host "$metaSkipped pages kept default sub-page level / date (OneNote refused to set them)." }
 if ($failed.Count) {
     Write-Host "$($failed.Count) pages failed (an empty page with that title may be left in the section):"

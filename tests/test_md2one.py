@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import struct
 import sys
 import tempfile
 import unittest
@@ -18,7 +19,8 @@ ONE = "{%s}" % m.NS
 def tree(md):
     """Parse Markdown and return a simple nested view: (style, list, tag, html, children)."""
     def view(n):
-        return (n.style, n.list, n.tag, n.html if n.rows is None else n.rows, [view(c) for c in n.children])
+        body = n.html if n.rows is None else [[[o.html for o in cell] for cell in r] for r in n.rows]
+        return (n.style, n.list, n.tag, body, [view(c) for c in n.children])
     return [view(n) for n in m.parse_blocks(md)]
 
 
@@ -47,6 +49,74 @@ class Inline(unittest.TestCase):
 
     def test_one2md_escapes_round_trip(self):
         self.assertEqual(m.inline("a\\_b \\[c\\] \\<d>"), "a_b [c] &lt;d&gt;")
+
+
+class RichFormatting(unittest.TestCase):
+    def test_underline_colour_highlight_tags(self):
+        self.assertEqual(m.inline("<u>u</u>"), "<span style='text-decoration:underline'>u</span>")
+        self.assertEqual(m.inline("<mark>h</mark>"), "<span style='background:#FFFF00'>h</span>")
+        self.assertEqual(m.inline('<mark style="background:#00ff00">g</mark>'),
+                         "<span style='background:#00FF00'>g</span>")
+        self.assertEqual(m.inline('<span style="color:#FA0000">**r**</span>'),
+                         "<span style='color:#FA0000'><span style='font-weight:bold'>r</span></span>")
+
+    def test_other_html_stays_text(self):
+        self.assertEqual(m.inline('<span style="font-size:99px">x</span>'),
+                         '&lt;span style="font-size:99px"&gt;x&lt;/span&gt;')
+        self.assertEqual(m.inline('<mark onclick="x">y</mark>'), '&lt;mark onclick="x"&gt;y&lt;/mark&gt;')
+
+    def test_alignment(self):
+        t = m.parse_blocks('<p align="center">Mid<br>dle</p>\n\n<p align="right">R</p>')
+        self.assertEqual([(n.html, n.align) for n in t], [("Mid", "center"), ("dle", "center"), ("R", "right")])
+        _, root = page('<p align="center">c</p>')
+        self.assertEqual([o.get("alignment") for o in root.iter(ONE + "OE") if o.get("alignment")], ["center"])
+
+
+PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 1280, 640) + b"\x08\x02\x00\x00\x00")
+
+
+class Images(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name, "notes")
+        (self.root / "Sec" / "images").mkdir(parents=True)
+        (self.root / "Sec" / "images" / "abc123.png").write_bytes(PNG)
+        Path(self.tmp.name, "secret.png").write_bytes(PNG)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def load(self, md_rel, src):
+        f = self.root / md_rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        return m.image_loader(f, self.root, m.image_index(self.root))(src)
+
+    def test_relative_image_and_size(self):
+        fmt, data, size = self.load("Sec/page.md", "images/abc123.png")
+        self.assertEqual((fmt, data), ("png", PNG))
+        self.assertEqual(size, (480.0, 240.0))  # 1280x640 px -> 960x480 pt, scaled to 480 wide
+
+    def test_moved_page_still_finds_image_by_name(self):
+        self.assertIsNotNone(self.load("Other/Deeper/page.md", "images/abc123.png"))
+
+    def test_never_reads_outside_the_markdown_folder(self):
+        for src in ("../../secret.png", "../secret.png", str(Path(self.tmp.name, "secret.png")),
+                    "C:\\secret.png", "https://example.com/a.png", "file:///etc/passwd"):
+            self.assertIsNone(self.load("Sec/page.md", src), src)
+
+    def test_image_xml(self):
+        oes = m.segment_oes("before ![a](images/abc123.png) after",
+                            m.image_loader(self.root / "Sec" / "p.md", self.root, {}))
+        self.assertEqual([("img" if o.image else o.html) for o in oes], ["before", "img", "after"])
+        xml, root = page("![a](x.png)")  # missing image -> visible note, not dropped
+        self.assertIn("[image not found: a]", xml)
+        _, root = page("x")
+        px = m._PageXml()
+        px.children([oes[1]])
+        frag = ET.fromstring('<r xmlns:one="%s">%s</r>' % (m.NS, "".join(px.out)))
+        img = frag.find(".//%sImage" % ONE)
+        self.assertEqual(img.get("format"), "png")
+        self.assertEqual([c.tag.replace(ONE, "") for c in img], ["Size", "Data"])
 
 
 class Blocks(unittest.TestCase):
@@ -84,7 +154,7 @@ class Blocks(unittest.TestCase):
 
     def test_table(self):
         t = tree("| a | b \\| c |\n| --- | --- |\n| 1 | x<br>y |")
-        self.assertEqual(t[0][3], [["a", "b \\| c"], ["1", "x<br>y"]])
+        self.assertEqual(t[0][3], [[["a"], ["b | c"]], [["1"], ["x", "y"]]])
 
     def test_quote_and_rule(self):
         t = tree("> quoted\n\n---\n\nafter")
@@ -176,6 +246,10 @@ class RoundTrip(unittest.TestCase):
             for f in md.rglob("*.md"):
                 meta, body = m.split_front_matter(f.read_text(encoding="utf-8"))
                 root = ET.parse(stage / files[meta["title"]]).getroot()
+                links = re.findall(r"!\[[^\]]*\]\([^)]*\)", body)
+                self.assertEqual(len(links), len(list(root.iter(ONE + "Image"))), f.name)  # every image arrives
+                body = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", body)
+                body = re.sub(r"</?(?:u|mark|span|p)\b[^>]*>", " ", body)  # formatting tags, not words
                 text = " ".join(re.sub(r"<(?:a href=\"([^\"]*)\")?[^>]*>", r" \1 ", t.text or "")
                                 for t in root.iter(ONE + "T"))
                 import html

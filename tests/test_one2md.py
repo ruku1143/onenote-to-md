@@ -6,6 +6,7 @@ alxnbl/onenote-md-exporter (sample/TestNotebook.onepkg, unpacked with `expand` o
 """
 
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -153,6 +154,26 @@ class SampleNotebook(unittest.TestCase):
     def test_tables_and_headings(self):
         self.assertIn("| Alfreds Futterkiste | Maria Anders | Germany |", self.read("Tables/Simple table.md"))
         self.assertIn("## Title 2", self.read("Text/Text font.md"))
+
+    def test_images_saved_and_linked(self):
+        page = self.read("Tables/Simple table.md")
+        link = re.search(r"!\[[^\]]*\]\((images/[0-9a-f]{16}\.png)\)", page)
+        self.assertIsNotNone(link)
+        self.assertTrue((self.out / "Tables" / link.group(1)).read_bytes().startswith(b"\x89PNG"))
+        saved = list(self.out.rglob("images/*"))
+        self.assertGreaterEqual(len(saved), 30)
+        self.assertFalse(any("[image omitted" in f.read_text(encoding="utf-8") for f in self.out.rglob("*.md")))
+
+    def test_underline_colour_highlight_alignment(self):
+        font = self.read("Text/Text font.md")
+        self.assertIn("<u>Underline text</u>", font)
+        self.assertIn('<span style="color:#FA0000">Red text</span>', font)
+        self.assertIn("<mark>Text highlighted yellow</mark>", self.read("Text/Highlight.md"))
+        align = self.read("Text/Alignment.md")
+        self.assertIn('<p align="right">Right</p>', align)
+        self.assertIn('<p align="center">Center</p>', align)
+        self.assertNotIn("color:#FFFFFF", self.read("Tables/Réalisateurs.md") + "".join(
+            f.read_text(encoding="utf-8") for f in self.out.rglob("*.md")))
 
     def test_drawings_marked(self):
         self.assertIn("[drawing or handwriting omitted]", self.read("Drawing/Pen writing.md"))

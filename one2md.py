@@ -14,9 +14,11 @@ Usage
       on Windows run   expand -F:* MyNotebook.onepkg C:\\path\\to\\folder   to unpack it.
 
 Output: OUTPUT_DIR/<folders>/<Section>/<Page title>.md, each with a small front-matter block
-(title, section, level, created, modified). Text, headings, bold/italic/strike, links, bulleted and
-numbered lists, to-do tags, and tables are kept. Images, ink drawings and attached files are NOT
-extracted - a "[... omitted]" marker is left in the text. Sub-pages are written flat (see `level`).
+(title, section, level, order, created, modified). Text, headings, bold/italic/strike, links, bulleted
+and numbered lists, to-do tags, and tables are kept; underline, colour, highlight and alignment become
+small HTML tags (<u>, <span style="color:...">, <mark>, <p align>). Images are saved to each section's
+images/ folder and linked (--no-images to skip). Ink drawings and attached files are NOT extracted - a
+"[... omitted]" marker is left in the text. Sub-pages are written flat (see `level`).
 
 Format notes: reads the MS-ONESTORE "revision store" format that desktop OneNote writes (the format
 inside .onepkg exports). Password-protected sections cannot be read and are skipped.
@@ -26,6 +28,7 @@ Written from the public [MS-ONESTORE] / [MS-ONE] specifications; checked against
 from __future__ import annotations
 
 import argparse
+import hashlib
 import mmap
 import re
 import struct
@@ -144,6 +147,7 @@ class Obj:
 class Space:
     def __init__(self, gosid):
         self.gosid, self.objs, self.roots = gosid, {}, {}
+        self.files = {}  # oid -> (FileDataReference, extension) of embedded file data
 
 
 def _id_stream(d, pos, gid):
@@ -254,7 +258,7 @@ class Store:
         ff = uuid.UUID(bytes_le=bytes(data[48:64]))
         if ff != REVSTORE_FORMAT:
             raise FormatError("unsupported packaging (%s); export with desktop OneNote" % ff)
-        self.spaces, self.root_gosid = {}, None
+        self.spaces, self.root_gosid, self.filedata = {}, None, {}
         stp, cb = struct.unpack_from("<QI", data, 172)
         if stp != 0xFFFFFFFFFFFFFFFF:
             self._root(stp, cb)
@@ -264,12 +268,34 @@ class Store:
         for n in iter_list(d, stp, cb):
             if n.id == 0x004:
                 self.root_gosid = _xguid(d, n.off)
+            elif n.id == 0x090:  # FileDataStoreListReferenceFND: images and attachments
+                self._filedata(*n.ref)
             elif n.id == 0x008:
                 gosid = _xguid(d, n.off + _ref_len(n.stpf, n.cbf))
                 sp = self.spaces.setdefault(gosid, Space(gosid))
                 for m in iter_list(d, *n.ref):
                     if m.id == 0x010:
                         self._revlist(sp, *m.ref)
+
+    def _filedata(self, stp, cb):
+        d = self.d
+        for n in iter_list(d, stp, cb):
+            if n.id != 0x094 or n.ref is None:  # FileDataStoreObjectReferenceFND
+                continue
+            o = n.off + _ref_len(n.stpf, n.cbf)
+            guid = uuid.UUID(bytes_le=bytes(d[o:o + 16]))
+            start, size = n.ref
+            if start + 36 > len(d) or start + size > len(d):
+                continue
+            length = u64(d, start + 16)  # FileDataStoreObject: guidHeader, cbLength, unused, reserved, data
+            if start + 36 + length <= len(d):
+                self.filedata[guid] = (start + 36, length)
+
+    def file_bytes(self, ref):
+        """Bytes for a FileDataReference such as '<ifndf>{GUID}', or None."""
+        m = re.fullmatch(r"<ifndf>\{([0-9A-Fa-f-]{36})\}", ref or "")
+        loc = self.filedata.get(uuid.UUID(m.group(1))) if m else None
+        return bytes(self.d[loc[0]:loc[0] + loc[1]]) if loc else None
 
     def _revlist(self, sp, stp, cb):
         """Read the revisions of one object space.
@@ -315,6 +341,18 @@ class Store:
                     continue
                 oid = (gid.get(v >> 8), v & 0xFF)
                 sp.objs[oid] = Obj(oid, jcid, _parse_props(d, n.ref[0], gid))
+            elif i in (0x072, 0x073):  # ObjectDeclarationFileData3(Large)RefCountFND
+                o, end = n.off, n.off + n.size - 4
+                v = u32(d, o)
+                o += 8 + (1 if i == 0x072 else 4)
+                strings = []
+                for _ in range(2):  # FileDataReference, Extension (StringInStorageBuffer)
+                    cch = u32(d, o)
+                    if o + 4 + 2 * cch > end:
+                        raise FormatError("bad file data reference")
+                    strings.append(bytes(d[o + 4:o + 4 + 2 * cch]).decode("utf-16-le", "replace"))
+                    o += 4 + 2 * cch
+                sp.files[(gid.get(v >> 8), v & 0xFF)] = tuple(strings)
 
 
 # ------------------------------------------------------------------ property / object ids
@@ -339,6 +377,7 @@ K_CACHEDTITLE, K_LEVEL = 0x1C001CF3, 0x14001DFF
 K_MODIFIED, K_CREATED_FT = 0x14001D7A, 0x18001C65
 K_OFFX, K_OFFY = 0x14001C14, 0x14001C15
 K_ALT, K_IMGNAME, K_FILENAME = 0x1C001E58, 0x1C001DD7, 0x1C001D9C
+K_PICTURE, K_COLOR, K_HIGHLIGHT, K_ALIGN = 0x20001C3F, 0x14001C0C, 0x14001C0D, 0x0C003477
 
 MONO = ("consolas", "courier", "lucida console", "monaco", "menlo", "cascadia", "source code", "fira code")
 
@@ -396,7 +435,8 @@ def _escape_linestart(m):
 
 class Stats:
     def __init__(self):
-        self.images = self.files = self.drawings = self.other = 0
+        self.images = self.files = self.drawings = self.other = self.saved = 0
+        self.media = None  # callable(space, image object) -> relative path of the saved image
 
 
 def _clean(t):
@@ -411,7 +451,18 @@ def _run_style(sp, oid):
     return {
         "b": bool(p.get(K_BOLD)), "i": bool(p.get(K_ITALIC)), "s": bool(p.get(K_STRIKE)),
         "link": bool(p.get(K_HYPER)), "mono": any(m in font for m in MONO),
+        "u": bool(p.get(K_UNDER)), "color": _rgb(p.get(K_COLOR), "000000"), "hl": _rgb(p.get(K_HIGHLIGHT), "FFFFFF"),
     }
+
+
+def _rgb(v, default):
+    """COLORREF bytes -> 'RRGGBB', or None for automatic / the default colour."""
+    if not isinstance(v, (bytes, bytearray)) or len(v) != 4 or bytes(v) == b"\xff\xff\xff\xff":
+        return None
+    c = "%02X%02X%02X" % (v[0], v[1], v[2])
+    # White text is nearly always on a shaded table cell, and shading is not exported, so it
+    # would become invisible: treat it like the default colour.
+    return None if c in (default, "FFFFFF" if default == "000000" else default) else c
 
 
 def _wrap(text, style, in_heading):
@@ -433,6 +484,16 @@ def _wrap(text, style, in_heading):
                 core = "*" + core + "*"
         if style["s"]:
             core = "~~" + core + "~~"
+        if not in_heading and not style.get("link"):
+            # Markdown has no underline / colour / highlight: use a few simple HTML tags that
+            # md2one.py turns back into OneNote formatting.
+            if style.get("color"):
+                core = '<span style="color:#%s">%s</span>' % (style["color"], core)
+            if style.get("hl"):
+                core = "<mark>%s</mark>" % core if style["hl"] == "FFFF00" else \
+                    '<mark style="background:#%s">%s</mark>' % (style["hl"], core)
+            if style.get("u"):
+                core = "<u>%s</u>" % core
     return lead + core + trail
 
 
@@ -488,7 +549,7 @@ def rich_text(sp, o, heading=False):
             all_mono = all_mono and st["mono"]
             plain.append(rtext)
             if link and st["link"]:
-                label = _wrap(rtext, dict(st, b=False, i=False, s=False, mono=False), True)
+                label = _wrap(rtext, dict(st, b=False, i=False, s=False, mono=False, u=False), True)
                 md.append("[%s](%s)" % (label.strip(), link.replace(" ", "%20").replace(")", "%29")))
             else:
                 md.append(_wrap(rtext, st, heading))
@@ -523,6 +584,7 @@ class Renderer:
     def __init__(self, sp, stats, active=None):
         self.sp, self.stats, self.blocks = sp, stats, []
         self.active = set() if active is None else active  # objects being rendered (cycle guard)
+        self.in_cell = False
 
     # blocks: ("list"|"para"|"code"|"head"|"table", text)
     def add(self, kind, text):
@@ -569,12 +631,17 @@ class Renderer:
         elif j == J_TABLE:
             self.table(o)
         elif j == J_IMAGE:
-            self.stats.images += 1
             label = _s(o.props.get(K_ALT)) or _s(o.props.get(K_IMGNAME))
             label = re.sub(r"\s+", " ", _clean(label)).strip()
             if len(label) > 80:
                 label = label[:77] + "..."
-            self.add("para", "[image omitted%s]" % (": " + label.replace("]", ")") if label else ""))
+            path = self.stats.media(self.sp, o) if self.stats.media else None
+            if path:
+                self.stats.saved += 1
+                self.add("para", "![%s](%s)" % (re.sub(r"[\[\]\\]", "", label), path))
+            else:
+                self.stats.images += 1
+                self.add("para", "[image omitted%s]" % (": " + label.replace("]", ")") if label else ""))
         elif j == J_EMBED:
             self.stats.files += 1
             self.add("para", "[attachment omitted: %s]" % (_clean(_s(o.props.get(K_FILENAME))).strip() or "file"))
@@ -588,10 +655,12 @@ class Renderer:
     def oe(self, oe, depth, ldepth):
         sp = self.sp
         numbered, is_list = _is_numbered(sp, oe)
-        parts, plains, heading, mono_line, todo = [], [], 0, False, None
+        parts, plains, heading, mono_line, todo, align = [], [], 0, False, None, 0
         for c in _kids(sp, oe, K_CONTENT):
             if c.jcid == J_RICH:
                 heading = heading or _heading_level(sp, c)
+                a = c.props.get(K_ALIGN)
+                align = align or (a if isinstance(a, int) else 0)
                 md, plain, mono = rich_text(sp, c, heading=bool(heading))
                 if md.strip():
                     parts.append(md.strip("\n"))
@@ -616,6 +685,9 @@ class Renderer:
                     box = "" if todo is None else ("[x] " if todo else "[ ] ")
                     self.add("list", ind + ("1. " if numbered else "- ") + box + body)
                     child_ld = ldepth + 1
+                elif align in (1, 2) and not ldepth and not self.in_cell:
+                    self.add("para", '<p align="%s">%s</p>' % ({1: "center", 2: "right"}[align],
+                                                               text.replace("\n", "<br>")))
                 else:
                     self.add("para", ind + body)
         for c in _kids(sp, oe, K_ELEM):
@@ -623,6 +695,7 @@ class Renderer:
 
     def cell_text(self, cell):
         r = Renderer(self.sp, self.stats, self.active)
+        r.in_cell = True
         r.container(cell)
         t = "<br>".join(b[1].replace("\n", "<br>").strip() for b in r.blocks if b[1].strip())
         return t.replace("|", "\\|")
@@ -746,7 +819,30 @@ def front_matter(pg, section, order=None):
     return "\n".join(lines + ["---", ""])
 
 
-def convert_file(path, out_root, rel_dir, stats, front=True):
+class _ImageSaver:
+    """Saves page images as SECTION/images/<content hash>.<ext> and returns the relative link."""
+
+    def __init__(self, store, target, out_root):
+        self.store, self.dir, self.root = store, target / "images", out_root.resolve()
+
+    def __call__(self, sp, img):
+        ref = img.props.get(K_PICTURE)
+        ref, ext = sp.files.get(ref, (None, "")) if isinstance(ref, tuple) else (None, "")
+        data = self.store.file_bytes(ref)
+        if not data:
+            return None
+        ext = ext.lower() if re.fullmatch(r"\.[A-Za-z0-9]{1,5}", ext or "") else ".bin"
+        name = hashlib.sha256(data).hexdigest()[:16] + ext
+        dest = (self.dir / name).resolve()
+        if self.root not in dest.parents:
+            raise FormatError("refusing to write outside the output folder")
+        if not dest.exists():
+            self.dir.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        return "images/" + name
+
+
+def convert_file(path, out_root, rel_dir, stats, front=True, images=True):
     size = path.stat().st_size
     if size == 0:
         return 0, "empty file"
@@ -754,6 +850,8 @@ def convert_file(path, out_root, rel_dir, stats, front=True):
         store = Store(mm)
         section = safe_name(path.stem, "Section")
         target = out_root.joinpath(*[safe_name(p) for p in rel_dir], section)
+        if images:
+            stats.media = _ImageSaver(store, target, out_root)
         used, n = set(), 0
         for pg in section_pages(store, stats):
             base = safe_name(pg.title)
@@ -768,6 +866,7 @@ def convert_file(path, out_root, rel_dir, stats, front=True):
             body = (front_matter(pg, path.stem, n + 1) if front else "") + pg.md
             dest.write_text(body, encoding="utf-8", newline="\n")
             n += 1
+        stats.media = None
         return n, ""
 
 
@@ -776,6 +875,7 @@ def main(argv=None):
     ap.add_argument("input", help=".one file or a folder containing .one files")
     ap.add_argument("output", help="folder to write Markdown into (created if needed)")
     ap.add_argument("--no-front-matter", action="store_true")
+    ap.add_argument("--no-images", action="store_true", help="leave an [image omitted] marker instead of saving images")
     a = ap.parse_args(argv)
 
     src, out = Path(a.input), Path(a.output)
@@ -801,13 +901,15 @@ def main(argv=None):
     for f in files:
         rel = f.parent.relative_to(base).parts
         try:
-            n, note = convert_file(f, out, rel, stats, front=not a.no_front_matter)
+            n, note = convert_file(f, out, rel, stats, front=not a.no_front_matter, images=not a.no_images)
             total += n
             print("%-60s %3d pages%s" % (str(Path(*rel, f.name))[:60], n, ("  (" + note + ")") if note else ""))
         except Exception as e:  # one unreadable section must not stop the others
             problems.append((f, str(e)))
             print("%-60s SKIPPED: %s" % (str(Path(*rel, f.name))[:60], e))
     print("\n%d pages written to %s" % (total, out))
+    if stats.saved:
+        print("%d images saved next to the pages (in each section's images folder)." % stats.saved)
     if stats.images or stats.files or stats.drawings or stats.other:
         print("Not extracted (text only), marked in the text: %d images, %d attached files, "
               "%d drawings/handwriting, %d other items." % (stats.images, stats.files, stats.drawings, stats.other))

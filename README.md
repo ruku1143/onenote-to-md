@@ -22,12 +22,22 @@ expand -F:* MyNotebook.onepkg C:\path\to\folder
 Text, headings, bold / italic / strikethrough, monospace (as code), links (including links to other
 OneNote pages), bulleted and numbered lists with nesting, to-do tags (`[ ]` / `[x]`), tables.
 
+**Images** are saved next to the pages in each section's `images/` folder (named by content, so the
+same picture is stored once) and linked where they sat on the page: `![alt text](images/1a2b3c.png)`.
+Use `--no-images` to leave an `[image omitted]` marker instead.
+
+Markdown has no underline, colour, highlight or alignment, so those are written as a few simple HTML
+tags that `md2one.py` turns back into OneNote formatting:
+`<u>underlined</u>`, `<span style="color:#C00000">coloured</span>`, `<mark>highlighted</mark>`
+(`<mark style="background:#00FF00">` for other highlight colours) and
+`<p align="center">centred paragraph</p>`. White text is left plain (table-cell shading is not exported).
+
 ## What is not
-Images, ink drawings / handwriting and attached files are not extracted; an `[image omitted: ...]`,
-`[attachment omitted: ...]` or `[drawing or handwriting omitted]` marker stays in the text, and anything
-else the converter does not recognise becomes `[unsupported content omitted]`. Totals are printed at
-the end, so nothing is dropped silently. Password-protected sections are skipped (unlock them in
-OneNote first). Underline, colours and highlighting are dropped.
+Ink drawings / handwriting and attached files are not extracted; an `[attachment omitted: ...]` or
+`[drawing or handwriting omitted]` marker stays in the text, and anything else the converter does not
+recognise becomes `[unsupported content omitted]`. Totals are printed at the end, so nothing is dropped
+silently. Password-protected sections are skipped (unlock them in OneNote first). Fonts, font sizes,
+table-cell shading and column widths are not kept.
 Only the current version of each page is read; page-history versions stored in the file are ignored.
 
 ## Going back: Markdown into a new OneNote notebook
@@ -46,10 +56,21 @@ Two steps. Nothing is sent anywhere, and no existing notebook is opened, changed
    exist yet) through the OneNote app's local COM interface, and the notebook opens in OneNote.
 
 Converted: headings, paragraphs, bold / italic / strikethrough, inline code, links, nested bulleted and
-numbered lists, to-do items (as OneNote To Do tags), tables, code blocks (Consolas), block quotes.
-Anything else stays as plain text. Raw HTML in the Markdown is shown as text, not as markup. Images and
-attachments cannot come back (one2md never exported them): their `[... omitted]` markers stay as text.
+numbered lists, to-do items (as OneNote To Do tags), tables, code blocks (Consolas), block quotes,
+images (`![alt](path)`: PNG, JPEG, GIF, BMP, EMF up to 25 MB, scaled to at most 480 pt wide), and
+the underline / colour / highlight / alignment tags listed above. Anything else stays as plain text:
+other HTML is shown as text, not as markup. Images are only read from inside the Markdown folder (never
+web links or paths outside it); if a page was moved, its images are found by file name. If OneNote
+rejects a page's images or alignment, the importer retries that page without them and says so.
+Attachments and drawings cannot come back: their `[... omitted]` markers stay as text.
 `onenote:` links still point at the original notebook.
+
+### Tips for restructuring the Markdown with Claude
+* Give Claude the whole export folder, including the `images/` folders.
+* Ask it to keep `![...](images/...)` links and the `<u>`, `<mark>`, `<span style="color:...">` and
+  `<p align>` tags as they are. Moving a page to another folder is fine: images are found by name.
+* For extra context, also export the notebook as PDF (File > Export > Notebook > PDF) and share it,
+  so Claude can see how the pages originally looked.
 
 ## Safety properties
 * Opens no sockets and starts no processes (`grep` the source for `socket`, `subprocess`, `urllib`).

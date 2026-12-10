@@ -25,10 +25,13 @@ Markdown is shown as text, never passed to OneNote as markup.
 from __future__ import annotations
 
 import argparse
+import base64
 import html
 import json
 import re
+import struct
 import sys
+import urllib.parse
 from pathlib import Path
 
 from one2md import safe_name
@@ -72,6 +75,9 @@ _INLINE = re.compile(r"""
 | (?P<b>\*\*(?=\S)(?P<btext>.+?)(?<=\S)\*\*|__(?=\S)(?P<btext2>.+?)(?<=\S)__)
 | (?P<i>\*(?=[^\s*])(?P<itext>.+?)(?<=[^\s*])\*|(?<!\w)_(?=\S)(?P<itext2>.+?)(?<=\S)_(?!\w))
 | (?P<s>~~(?=\S)(?P<stext>.+?)(?<=\S)~~)
+| (?P<u><u>(?P<utext>.+?)</u>)
+| (?P<mark><mark(?:\s+style="background(?:-color)?:\s*\#(?P<mcol>[0-9A-Fa-f]{6})\s*;?")?>(?P<mtext>.+?)</mark>)
+| (?P<color><span\s+style="color:\s*\#(?P<ccol>[0-9A-Fa-f]{6})\s*;?">(?P<coltext>.+?)</span>)
 """, re.X)
 
 _BAD_SCHEMES = ("javascript", "vbscript", "data")
@@ -122,6 +128,12 @@ def inline(text):
             out.append(_span("font-style:italic", inline(m.group("itext") or m.group("itext2"))))
         elif m.group("s"):
             out.append(_span("text-decoration:line-through", inline(m.group("stext"))))
+        elif m.group("u"):
+            out.append(_span("text-decoration:underline", inline(m.group("utext"))))
+        elif m.group("mark"):
+            out.append(_span("background:#%s" % (m.group("mcol") or "FFFF00").upper(), inline(m.group("mtext"))))
+        elif m.group("color"):
+            out.append(_span("color:#%s" % m.group("ccol").upper(), inline(m.group("coltext"))))
         else:  # pragma: no cover - every alternative is handled above
             out.append(_esc(m.group(g)))
     out.append(_esc(text[pos:]))
@@ -133,8 +145,9 @@ def inline(text):
 class OE:
     """One OneNote outline element: a paragraph, list item, heading, code line or table."""
 
-    def __init__(self, html_text="", style="p", lst=None, tag=None, rows=None):
+    def __init__(self, html_text="", style="p", lst=None, tag=None, rows=None, image=None, align=None):
         self.html, self.style, self.list, self.tag, self.rows = html_text, style, lst, tag, rows
+        self.image, self.align = image, align  # image: (format, bytes, (w, h) in points or None)
         self.children, self.extra = [], []  # extra: raw continuation lines of a list item
 
 
@@ -146,6 +159,23 @@ _ITEM = re.compile(r"^([ \t]*)([-+*]|\d{1,9}[.)])(?:[ \t]+(.*))?$")
 _TASK = re.compile(r"^\[([ xX])\](?:[ \t]+|$)")
 _TSEP = re.compile(r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 _QUOTE = re.compile(r"^[ \t]*>[ \t]?(.*)$")
+_ALIGNED = re.compile(r'^[ \t]*<p\s+align="(center|right|left)">(.*)</p>[ \t]*$', re.I)
+_IMAGE = re.compile(r'!\[(?P<alt>(?:\\.|[^\[\]\\])*)\]\((?P<src><[^<>\n]*>|[^()\s]+)(?:\s+"[^"]*")?\)')
+
+
+def segment_oes(seg, images=None, **kw):
+    """Turn one line of Markdown into OEs: text runs, and a separate OE for each image."""
+    out, pos = [], 0
+    for m in _IMAGE.finditer(seg):
+        if seg[pos:m.start()].strip():
+            out.append(OE(inline(seg[pos:m.start()].strip()), **kw))
+        pos = m.end()
+        img = images(m.group("src")) if images else None
+        alt = re.sub(r"\\(.)", r"\1", m.group("alt"))
+        out.append(OE(image=img, **kw) if img else OE(_esc("[image not found: %s]" % (alt or m.group("src"))), **kw))
+    if seg[pos:].strip() or not out:
+        out.append(OE(inline(seg[pos:].strip()), **kw))
+    return out
 
 
 def _split_hard_breaks(lines):
@@ -174,8 +204,11 @@ def _cells(row):
     return [c.strip() for c in re.split(r"(?<!\\)\|", row)]
 
 
-def parse_blocks(text):
-    """Parse Markdown into a list of top-level OEs (children nested by indentation)."""
+def parse_blocks(text, images=None):
+    """Parse Markdown into a list of top-level OEs (children nested by indentation).
+
+    images: optional callable(src) -> (format, bytes, size) used to load ![alt](src) images.
+    """
     lines = text.expandtabs(4).split("\n")
     root, stack, para = [], [], []
     state = {"para_indent": 0, "item": None, "fence": None}
@@ -190,7 +223,8 @@ def parse_blocks(text):
     def flush():
         if para:
             for seg in _split_hard_breaks(para):
-                attach(OE(inline(seg)), state["para_indent"])
+                for oe in segment_oes(seg, images):
+                    attach(oe, state["para_indent"])
             para.clear()
 
     def end_item():
@@ -261,6 +295,14 @@ def parse_blocks(text):
             attach(item, len(m.group(1)), push=True)
             state["item"] = item
             continue
+        a = _ALIGNED.match(line)
+        if a:
+            flush()
+            end_item()
+            for part in re.split(r"<br\s*/?>", a.group(2), flags=re.I):
+                for oe in segment_oes(part, images, align=a.group(1).lower()):
+                    attach(oe, indent)
+            continue
         q = _QUOTE.match(line)
         if q and not para:
             flush()
@@ -278,18 +320,29 @@ def parse_blocks(text):
         indent, _, body = state["fence"]
         for code in body:
             attach(OE(_esc(code).replace(" ", "&nbsp;"), "code"), indent)
-    _finish_items(root)
+    _finish_items(root, images)
+    for n in _walk(root):
+        if n.rows is not None:  # table cells: split <br> lines and images into OEs
+            n.rows = [[[oe for part in re.split(r"<br\s*/?>", cell, flags=re.I) for oe in segment_oes(part, images)]
+                       for cell in row] for row in n.rows]
     return root
 
 
-def _finish_items(nodes):
+def _walk(nodes):
+    for n in nodes:
+        yield n
+        yield from _walk(n.children)
+
+
+def _finish_items(nodes, images=None):
     for n in nodes:
         if n.extra:
-            segs = _split_hard_breaks(n.extra)
-            n.html = inline(segs[0])
-            n.children[:0] = [OE(inline(s)) for s in segs[1:]]
+            oes = [oe for seg in _split_hard_breaks(n.extra) for oe in segment_oes(seg, images)]
+            first = oes.pop(0)
+            n.html, n.image = first.html, first.image
+            n.children[:0] = oes
             n.extra = []
-        _finish_items(n.children)
+        _finish_items(n.children, images)
 
 
 # ------------------------------------------------------------------ OneNote XML
@@ -325,7 +378,8 @@ class _PageXml:
 
     def oe(self, n, number=1):
         w = self.out.append
-        w('<one:OE quickStyleIndex="%d">' % self.style(n.style or "p"))
+        align = ' alignment="%s"' % n.align if n.align in ("center", "right") else ""
+        w('<one:OE quickStyleIndex="%d"%s>' % (self.style(n.style or "p"), align))
         if n.tag is not None:
             self.tags = True
             w('<one:Tag index="0" completed="%s"/>' % ("true" if n.tag else "false"))
@@ -335,6 +389,8 @@ class _PageXml:
             w('<one:List><one:Number numberSequence="0" numberFormat="##." fontSize="11.0" text="%d."/></one:List>' % number)
         if n.rows is not None:
             self.table(n.rows)
+        elif n.image is not None:
+            self.image(*n.image)
         else:
             w("<one:T>%s</one:T>" % _cdata(n.html))
         if n.children:
@@ -349,25 +405,32 @@ class _PageXml:
             self.oe(n, number)
         self.out.append("</one:OEChildren>")
 
+    def image(self, fmt, data, size):
+        w = self.out.append
+        w('<one:Image format="%s">' % fmt)
+        if size:
+            w('<one:Size width="%.1f" height="%.1f" isSetByUser="true"/>' % size)
+        w("<one:Data>%s</one:Data></one:Image>" % base64.b64encode(data).decode("ascii"))
+
     def table(self, rows):
         w = self.out.append
         width = max(len(r) for r in rows)
         rows = [r + [""] * (width - len(r)) for r in rows]
         w('<one:Table bordersVisible="true"><one:Columns>')
         for c in range(width):
-            longest = max(len(re.sub(r"[*_`\\]", "", r[c])) for r in rows)
+            longest = max(max((len(_plain(o.html)) for o in r[c]), default=0) for r in rows)
+            if any(o.image for r in rows for o in r[c]):
+                longest = max(longest, 40)
             w('<one:Column index="%d" width="%.1f"/>' % (c, min(300.0, max(60.0, longest * 6.5))))
         w("</one:Columns>")
         for ri, row in enumerate(rows):
             w("<one:Row>")
             for cell in row:
                 w("<one:Cell><one:OEChildren>")
-                parts = re.split(r"<br\s*/?>", cell, flags=re.I) or [""]
-                for part in parts:
-                    h = inline(part.strip())
-                    if ri == 0 and h:
-                        h = _span("font-weight:bold", h)
-                    w('<one:OE quickStyleIndex="%d"><one:T>%s</one:T></one:OE>' % (self.style("p"), _cdata(h)))
+                for oe in cell or [OE()]:
+                    if ri == 0 and oe.html and oe.image is None:
+                        oe.html = _span("font-weight:bold", oe.html)
+                    self.oe(oe)
                 w("</one:OEChildren></one:Cell>")
             w("</one:Row>")
         w("</one:Table>")
@@ -400,10 +463,84 @@ def _plain(h):
     return html.unescape(re.sub(r"<[^>]+>", "", h)).replace("\xa0", " ").strip()
 
 
-def convert_page(path):
+IMAGE_FORMATS = {".png": "png", ".jpg": "jpg", ".jpeg": "jpg", ".gif": "gif", ".bmp": "bmp", ".emf": "emf"}
+MAX_IMAGE = 25 * 1024 * 1024
+MAX_WIDTH_PT = 480.0
+
+
+def image_size(data, fmt):
+    """Natural size in points (96 dpi), scaled down to MAX_WIDTH_PT, or None if unknown."""
+    try:
+        if fmt == "png" and data[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", data[16:24])
+        elif fmt == "gif" and data[:3] == b"GIF":
+            w, h = struct.unpack("<HH", data[6:10])
+        elif fmt == "bmp" and data[:2] == b"BM":
+            w, h = struct.unpack("<ii", data[18:26])
+        elif fmt == "jpg" and data[:2] == b"\xff\xd8":
+            i, w = 2, 0
+            while i + 9 < len(data) and data[i] == 0xFF:
+                marker, seglen = data[i + 1], struct.unpack(">H", data[i + 2:i + 4])[0]
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                    break
+                i += 2 + seglen
+            if not w:
+                return None
+        elif fmt == "emf" and len(data) >= 40:
+            left, top, right, bottom = struct.unpack("<iiii", data[24:40])  # rclFrame, 0.01 mm
+            w, h = (right - left) / 2540 * 96, (bottom - top) / 2540 * 96
+        else:
+            return None
+    except struct.error:
+        return None
+    w, h = abs(w) * 0.75, abs(h) * 0.75
+    if w <= 0 or h <= 0:
+        return None
+    if w > MAX_WIDTH_PT:
+        w, h = MAX_WIDTH_PT, h * MAX_WIDTH_PT / w
+    return (w, h)
+
+
+def image_index(root):
+    """Image files under the Markdown folder by lower-case file name (unique names only).
+
+    one2md names images by content hash, so a link still resolves after a page has been moved
+    to another folder during restructuring."""
+    seen = {}
+    for f in root.rglob("*"):
+        if f.is_file() and f.suffix.lower() in IMAGE_FORMATS:
+            key = f.name.lower()
+            seen[key] = None if key in seen else f
+    return {k: v for k, v in seen.items() if v is not None}
+
+
+def image_loader(md_file, root, index):
+    """Return a loader for ![](src) links in md_file. Only files inside root are ever read."""
+    root = root.resolve()
+
+    def load(src):
+        src = urllib.parse.unquote(src.strip().strip("<>"))
+        if not src or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", src) or src.startswith(("/", "\\")):
+            return None  # web links, absolute paths and drive letters are not followed
+        path = (md_file.parent / src).resolve()
+        if root not in path.parents or not path.is_file():
+            path = index.get(Path(src.replace("\\", "/")).name.lower())
+        if path is None or root not in path.resolve().parents:
+            return None
+        fmt = IMAGE_FORMATS.get(path.suffix.lower())
+        if fmt is None or path.stat().st_size > MAX_IMAGE:
+            return None
+        data = path.read_bytes()
+        return fmt, data, image_size(data, fmt)
+    return load
+
+
+def convert_page(path, root=None, index=None):
     """Return (title, level, order, created_iso, xml) for one Markdown file."""
     meta, body = split_front_matter(path.read_text(encoding="utf-8", errors="replace"))
-    blocks = parse_blocks(body)
+    images = image_loader(path, root or path.parent, index or {})
+    blocks = parse_blocks(body, images)
     title = meta.get("title", "").strip()
     if blocks and blocks[0].style == "h1" and not blocks[0].children:
         first = _plain(blocks[0].html)
@@ -462,6 +599,7 @@ def main(argv=None):
     if not sections:
         sys.exit("No .md files found.")
 
+    index = image_index(src)
     pages_dir = stage / "pages"
     pages_dir.mkdir(parents=True)
     manifest, count, problems = [], 0, []
@@ -469,7 +607,7 @@ def main(argv=None):
         pages = []
         for f in sections[key]:
             try:
-                title, level, order, created, xml = convert_page(f)
+                title, level, order, created, xml = convert_page(f, src, index)
             except Exception as e:  # report and carry on with the other pages
                 problems.append(f)
                 print("SKIPPED %s: %s" % (f.relative_to(src), e))
