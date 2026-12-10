@@ -72,7 +72,7 @@ class Rendering(unittest.TestCase):
     def test_markdown_escaped_on_every_line(self):
         p = _Page()
         text, _ = p.render(p.oe(p.rich("one\n# two\n- three\n1. four")))
-        self.assertEqual(text, "one  \n\\# two  \n\\- three  \n\\1. four\n")
+        self.assertEqual(text, "one  \n\\# two  \n\\- three  \n1\\. four\n")
 
     def test_ink_and_unknown_content_are_marked_and_counted(self):
         p = _Page()

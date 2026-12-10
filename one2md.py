@@ -386,6 +386,14 @@ _LINESTART = re.compile(r"^([ \t]*)(#{1,6}\s|>|[-+*]\s|\d+[.)]\s)", re.M)
 _CTRL = re.compile(r"[\x00-\x08\x0e-\x1f\x7f\ufffc\ufeff]")
 
 
+def _escape_linestart(m):
+    """Stop a line start being read as Markdown syntax: '1. x' -> '1\\. x', '# x' -> '\\# x'."""
+    lead, mark = m.group(1), m.group(2)
+    if mark[0].isdigit():
+        return lead + mark[:-2] + "\\" + mark[-2:]
+    return lead + "\\" + mark
+
+
 class Stats:
     def __init__(self):
         self.images = self.files = self.drawings = self.other = 0
@@ -601,7 +609,7 @@ class Renderer:
             elif heading:
                 self.add("head", "#" * heading + " " + text.replace("\n", " "))
             else:
-                text = _LINESTART.sub(r"\1\\\2", text) if not is_list and todo is None else text
+                text = _LINESTART.sub(_escape_linestart, text) if not is_list and todo is None else text
                 ind = "    " * ldepth
                 body = text.replace("\n", "  \n" + ind + ("  " if is_list or todo is not None else ""))
                 if is_list or todo is not None:
@@ -725,10 +733,12 @@ def safe_name(name, fallback="Untitled", limit=100):
     return n
 
 
-def front_matter(pg, section):
+def front_matter(pg, section, order=None):
     def q(v):
         return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
     lines = ["---", "title: " + q(pg.title or "Untitled"), "section: " + q(section), "level: %d" % pg.level]
+    if order is not None:
+        lines.append("order: %d" % order)
     if pg.created:
         lines.append("created: " + pg.created)
     if pg.modified:
@@ -755,7 +765,7 @@ def convert_file(path, out_root, rel_dir, stats, front=True):
             if out_root.resolve() not in dest.parents:  # belt and braces: never write outside
                 raise FormatError("refusing to write outside the output folder")
             target.mkdir(parents=True, exist_ok=True)
-            body = (front_matter(pg, path.stem) if front else "") + pg.md
+            body = (front_matter(pg, path.stem, n + 1) if front else "") + pg.md
             dest.write_text(body, encoding="utf-8", newline="\n")
             n += 1
         return n, ""

@@ -30,6 +30,27 @@ the end, so nothing is dropped silently. Password-protected sections are skipped
 OneNote first). Underline, colours and highlighting are dropped.
 Only the current version of each page is read; page-history versions stored in the file are ignored.
 
+## Going back: Markdown into a new OneNote notebook
+Two steps. Nothing is sent anywhere, and no existing notebook is opened, changed or deleted.
+
+1. **Prepare** (any OS): `python md2one.py MARKDOWN_DIR STAGE_DIR`
+   Each folder of `.md` files becomes a section, folders above it become section groups, each file a
+   page. Uses one2md's front matter when present (title, sub-page level, page order, created date);
+   plain Markdown files work too (title from a leading `# Heading`, else the file name).
+2. **Import** (Windows, desktop OneNote from Microsoft 365 / OneNote 2016):
+   ```
+   powershell -ExecutionPolicy Bypass -File import-to-onenote.ps1 -Stage STAGE_DIR -Notebook "C:\OneNoteImport\My notes" -DryRun
+   powershell -ExecutionPolicy Bypass -File import-to-onenote.ps1 -Stage STAGE_DIR -Notebook "C:\OneNoteImport\My notes"
+   ```
+   `-DryRun` only lists what would be created. The real run creates the notebook folder (it must not
+   exist yet) through the OneNote app's local COM interface, and the notebook opens in OneNote.
+
+Converted: headings, paragraphs, bold / italic / strikethrough, inline code, links, nested bulleted and
+numbered lists, to-do items (as OneNote To Do tags), tables, code blocks (Consolas), block quotes.
+Anything else stays as plain text. Raw HTML in the Markdown is shown as text, not as markup. Images and
+attachments cannot come back (one2md never exported them): their `[... omitted]` markers stay as text.
+`onenote:` links still point at the original notebook.
+
 ## Safety properties
 * Opens no sockets and starts no processes (`grep` the source for `socket`, `subprocess`, `urllib`).
 * Never modifies or writes beside the input; writes only inside the output folder. Re-running into a
