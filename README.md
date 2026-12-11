@@ -66,6 +66,9 @@ Attachments and drawings cannot come back: their `[... omitted]` markers stay as
 `onenote:` links still point at the original notebook.
 
 ### Tips for restructuring the Markdown with Claude
+A ready-to-paste prompt that follows all of these rules is in
+[`prompts/restructure-notes.md`](prompts/restructure-notes.md).
+
 * Give Claude the whole export folder, including the `images/` folders.
 * Ask it to keep `![...](images/...)` links and the `<u>`, `<mark>`, `<span style="color:...">` and
   `<p align>` tags as they are. Moving a page to another folder is fine: images are found by name.
