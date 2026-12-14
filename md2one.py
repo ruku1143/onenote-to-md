@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """
 md2one.py - prepare a folder of Markdown files for import into OneNote (step 1 of 2).
 

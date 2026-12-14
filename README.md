@@ -99,7 +99,8 @@ Reads the desktop "revision store" format ([MS-ONESTORE]) only, which is what `.
 Files saved in the OneNote-for-web/cloud packaging are rejected with a clear message.
 Written from the public [MS-ONESTORE]/[MS-ONE] specifications and cross-checked against the
 Apache-2.0 [pyOneNote](https://github.com/DissectMalware/pyOneNote) parser for structure.
-Tested on the sample notebooks from alxnbl/onenote-md-exporter (text, tables, lists, links, tags,
+Tested on the sample notebooks from
+[alxnbl/onenote-md-exporter](https://github.com/alxnbl/onenote-md-exporter) (text, tables, lists, links, tags,
 attachments, drawings, page history, a password-protected and a corrupt section); please sanity-check
 output against your own notebooks before relying on it.
 
@@ -109,4 +110,14 @@ python -m unittest discover -s tests
 ```
 Set `ONE2MD_SAMPLES` to an unpacked copy of that repo's `sample/TestNotebook.onepkg` to also run the
 end-to-end checks.
-No licence has been chosen yet.
+
+## Contributing
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Please never attach
+real notebooks or exported notes. To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## License
+[MIT](LICENSE). OneNote and Microsoft 365 are trademarks of Microsoft; this project is not affiliated
+with or endorsed by Microsoft.
+
+[MS-ONESTORE]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-onestore/
+[MS-ONE]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-one/

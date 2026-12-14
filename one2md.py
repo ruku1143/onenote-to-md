@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """
 one2md.py - convert OneNote .one section files to Markdown.
 

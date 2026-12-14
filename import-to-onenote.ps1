@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 <#
 .SYNOPSIS
   Step 2 of 2: create a NEW OneNote notebook from the files md2one.py prepared.
