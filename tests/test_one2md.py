@@ -175,6 +175,13 @@ class SampleNotebook(unittest.TestCase):
         self.assertNotIn("color:#FFFFFF", self.read("Tables/Réalisateurs.md") + "".join(
             f.read_text(encoding="utf-8") for f in self.out.rglob("*.md")))
 
+    def test_box_positions(self):
+        page = self.read("Text/Multiple write zone.md")
+        self.assertEqual(re.findall(r"<!-- box [^>]*-->", page),
+                         ["<!-- box x=0.62in y=1.7in w=3.71in -->", "<!-- box x=5in y=1.7in -->",
+                          "<!-- box x=5.75in y=4.95in -->"])
+        self.assertNotIn("<!-- box", self.read("Text/Text font.md"))  # single box: no markers
+
     def test_drawings_marked(self):
         self.assertIn("[drawing or handwriting omitted]", self.read("Drawing/Pen writing.md"))
 

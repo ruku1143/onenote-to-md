@@ -32,6 +32,12 @@ tags that `md2one.py` turns back into OneNote formatting:
 (`<mark style="background:#00FF00">` for other highlight colours) and
 `<p align="center">centred paragraph</p>`. White text is left plain (table-cell shading is not exported).
 
+**Page layout:** on a page with more than one text box (or picture / attachment placed on the page),
+each one starts with a marker giving its position from the page's top-left corner, and its width if
+it was set by hand: `<!-- box x=5in y=1.7in w=3.5in -->`. Pages with a single box have no markers.
+`md2one.py` turns each marker into a separate OneNote text box at that position; remove a page's
+markers to import it as one normal box.
+
 ## What is not
 Ink drawings / handwriting and attached files are not extracted; an `[attachment omitted: ...]` or
 `[drawing or handwriting omitted]` marker stays in the text, and anything else the converter does not
@@ -61,7 +67,8 @@ images (`![alt](path)`: PNG, JPEG, GIF, BMP, EMF up to 25 MB, scaled to at most 
 the underline / colour / highlight / alignment tags listed above. Anything else stays as plain text:
 other HTML is shown as text, not as markup. Images are only read from inside the Markdown folder (never
 web links or paths outside it); if a page was moved, its images are found by file name. If OneNote
-rejects a page's images or alignment, the importer retries that page without them and says so.
+rejects a page's images, alignment or box positions, the importer retries that page without them and
+says so.
 Attachments and drawings cannot come back: their `[... omitted]` markers stay as text.
 `onenote:` links still point at the original notebook.
 
@@ -72,6 +79,8 @@ A ready-to-paste prompt that follows all of these rules is in
 * Give Claude the whole export folder, including the `images/` folders.
 * Ask it to keep `![...](images/...)` links and the `<u>`, `<mark>`, `<span style="color:...">` and
   `<p align>` tags as they are. Moving a page to another folder is fine: images are found by name.
+* Box markers (`<!-- box ... -->`) should either stay directly above their box's content, or all be
+  removed from a page that is rewritten into a single flow.
 * For extra context, also export the notebook as PDF (File > Export > Notebook > PDF) and share it,
   so Claude can see how the pages originally looked.
 

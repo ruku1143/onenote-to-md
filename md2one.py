@@ -145,8 +145,9 @@ def inline(text):
 class OE:
     """One OneNote outline element: a paragraph, list item, heading, code line or table."""
 
-    def __init__(self, html_text="", style="p", lst=None, tag=None, rows=None, image=None, align=None):
+    def __init__(self, html_text="", style="p", lst=None, tag=None, rows=None, image=None, align=None, box=None):
         self.html, self.style, self.list, self.tag, self.rows = html_text, style, lst, tag, rows
+        self.box = box  # (x, y, width or None) in inches: marks the start of a positioned text box
         self.image, self.align = image, align  # image: (format, bytes, (w, h) in points or None)
         self.children, self.extra = [], []  # extra: raw continuation lines of a list item
 
@@ -159,6 +160,8 @@ _ITEM = re.compile(r"^([ \t]*)([-+*]|\d{1,9}[.)])(?:[ \t]+(.*))?$")
 _TASK = re.compile(r"^\[([ xX])\](?:[ \t]+|$)")
 _TSEP = re.compile(r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 _QUOTE = re.compile(r"^[ \t]*>[ \t]?(.*)$")
+_BOX = re.compile(r"^[ \t]*<!--[ \t]*box[ \t]+x=(\d+(?:\.\d+)?)in[ \t]+y=(\d+(?:\.\d+)?)in"
+                  r"(?:[ \t]+w=(\d+(?:\.\d+)?)in)?[ \t]*-->[ \t]*$")
 _ALIGNED = re.compile(r'^[ \t]*<p\s+align="(center|right|left)">(.*)</p>[ \t]*$', re.I)
 _IMAGE = re.compile(r'!\[(?P<alt>(?:\\.|[^\[\]\\])*)\]\((?P<src><[^<>\n]*>|[^()\s]+)(?:\s+"[^"]*")?\)')
 
@@ -294,6 +297,15 @@ def parse_blocks(text, images=None):
             item.extra.append(content)
             attach(item, len(m.group(1)), push=True)
             state["item"] = item
+            continue
+        b = _BOX.match(line)
+        if b:  # start of a new text box at a fixed position on the page
+            flush()
+            end_item()
+            stack.clear()
+            w = float(b.group(3)) if b.group(3) else None
+            root.append(OE(box=(min(float(b.group(1)), 100.0), min(float(b.group(2)), 400.0),
+                                min(w, 40.0) if w else None)))
             continue
         a = _ALIGNED.match(line)
         if a:
@@ -439,9 +451,20 @@ class _PageXml:
 def page_xml(title, blocks):
     """Return the OneNote 2013 page XML (without the page ID, which the importer adds)."""
     px = _PageXml()
-    if blocks:
+    outlines = [[None, []]]  # content before the first box marker goes in an unpositioned outline
+    for b in blocks:
+        if b.box is not None:
+            outlines.append([b.box, []])
+        else:
+            outlines[-1][1].append(b)
+    for z, (box, items) in enumerate(o for o in outlines if o[1]):
         px.out.append("<one:Outline>")
-        px.children(blocks)
+        if box:
+            x, y, w = box
+            px.out.append('<one:Position x="%.1f" y="%.1f" z="%d"/>' % (x * 72, y * 72, z))
+            if w:
+                px.out.append('<one:Size width="%.1f" height="15.0" isSetByUser="true"/>' % (w * 72))
+        px.children(items)
         px.out.append("</one:Outline>")
     head = ['<?xml version="1.0" encoding="utf-8"?>', '<one:Page xmlns:one="%s">' % NS]
     if px.tags:
@@ -542,11 +565,12 @@ def convert_page(path, root=None, index=None):
     images = image_loader(path, root or path.parent, index or {})
     blocks = parse_blocks(body, images)
     title = meta.get("title", "").strip()
-    if blocks and blocks[0].style == "h1" and not blocks[0].children:
-        first = _plain(blocks[0].html)
+    k = 1 if blocks and blocks[0].box is not None else 0  # skip a leading box marker
+    if len(blocks) > k and blocks[k].style == "h1" and not blocks[k].children and blocks[k].rows is None:
+        first = _plain(blocks[k].html)
         if not title or first == title:  # the leading heading is the title: don't repeat it
             title = title or first
-            blocks = blocks[1:]
+            blocks = blocks[:k] + blocks[k + 1:]
     title = title or path.stem
     try:
         level = min(MAX_LEVEL, max(1, int(meta.get("level", "1"))))

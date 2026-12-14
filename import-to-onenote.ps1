@@ -127,8 +127,8 @@ foreach ($sec in $manifest.sections) {
             try {
                 $on.UpdatePageContent($doc.OuterXml)
             } catch {
-                # Retry once without images and paragraph alignment, so one odd picture
-                # does not cost the whole page's text.
+                # Retry once without images, paragraph alignment and box positions, so one odd
+                # picture or layout setting does not cost the whole page's text.
                 $nsm = New-Object Xml.XmlNamespaceManager($doc.NameTable); $nsm.AddNamespace('one', $ns)
                 $changed = $false
                 foreach ($img in @($doc.SelectNodes('//one:Image', $nsm))) {
@@ -139,10 +139,13 @@ foreach ($sec in $manifest.sections) {
                 foreach ($oe in @($doc.SelectNodes('//one:OE[@alignment]', $nsm))) {
                     $oe.RemoveAttribute('alignment'); $changed = $true
                 }
+                foreach ($n in @($doc.SelectNodes('//one:Outline/one:Position | //one:Outline/one:Size', $nsm))) {
+                    [void]$n.ParentNode.RemoveChild($n); $changed = $true
+                }
                 if (-not $changed) { throw }
                 $on.UpdatePageContent($doc.OuterXml)
                 $simplified += $pg.title
-                Write-Warning "Page '$($pg.title)': imported without its images/alignment ($($_.Exception.Message))"
+                Write-Warning "Page '$($pg.title)': imported without its images/alignment/box positions ($($_.Exception.Message))"
             }
             $done++
         } catch {
@@ -168,7 +171,7 @@ foreach ($sec in $manifest.sections) {
 
 Write-Host ""
 Write-Host "$done of $total pages imported into $Notebook"
-if ($simplified.Count) { Write-Host "$($simplified.Count) pages were imported without their images/alignment (see warnings above)." }
+if ($simplified.Count) { Write-Host "$($simplified.Count) pages were imported without their images/alignment/box positions (see warnings above)." }
 if ($metaSkipped) { Write-Host "$metaSkipped pages kept default sub-page level / date (OneNote refused to set them)." }
 if ($failed.Count) {
     Write-Host "$($failed.Count) pages failed (an empty page with that title may be left in the section):"

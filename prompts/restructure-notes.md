@@ -62,6 +62,19 @@ MARKDOWN THE IMPORTER UNDERSTANDS (use only this)
   Keep these where I used them, and feel free to use <mark> for genuinely important points.
   Don't use any other HTML; it will show up as raw text.
 
+PAGE LAYOUT (TEXT BOXES)
+- Some pages contain lines like <!-- box x=5in y=1.7in --> (sometimes with w=3.5in). Each one
+  marks the start of a separate text box in OneNote and where it sat on the page, measured from the
+  top-left corner. Everything after a marker, up to the next marker, was in that box. Use them to
+  understand the original layout (e.g. two boxes at the same y are side-by-side columns).
+- If you keep a page's layout as it is, keep each marker on its own line directly above its content.
+- If you reorganise a page into a cleaner single flow (usually better), remove ALL markers from that
+  page; it will then import as one normal text box. Never leave a page with markers that no longer
+  match its content.
+- Only add markers yourself for a genuinely side-by-side layout, e.g. two columns with
+  <!-- box x=0.5in y=1.2in w=3.5in --> and <!-- box x=4.5in y=1.2in w=3.5in -->.
+- Don't use any other HTML comments; they would show up as text.
+
 IMAGES
 - Keep every image link exactly as written, e.g. ![alt text](images/1a2b3c4d5e6f7a8b.png).
   Don't rename, convert or delete image files. Copy each section's `images` folder into the new
@@ -81,4 +94,5 @@ Give me a short summary:
 2. Which original pages were merged, split or moved, and where they ended up.
 3. Anything you put in 99 Review and why.
 4. Any images or placeholders you weren't sure where to put.
+5. Which pages kept their original text-box layout (box markers) and which were flattened.
 ```

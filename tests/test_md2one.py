@@ -75,6 +75,35 @@ class RichFormatting(unittest.TestCase):
 PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + struct.pack(">II", 1280, 640) + b"\x08\x02\x00\x00\x00")
 
 
+class Boxes(unittest.TestCase):
+    def test_markers_become_positioned_outlines(self):
+        md = "intro\n\n<!-- box x=0.62in y=1.7in w=3.71in -->\n\n- a\n- b\n\n<!-- box x=5in y=1.7in -->\n\nright"
+        _, root = page(md)
+        outs = root.findall(ONE + "Outline")
+        self.assertEqual(len(outs), 3)
+        self.assertIsNone(outs[0].find(ONE + "Position"))  # text before the first marker: normal box
+        p1, p2 = outs[1].find(ONE + "Position"), outs[2].find(ONE + "Position")
+        self.assertEqual((p1.get("x"), p1.get("y")), ("44.6", "122.4"))  # inches * 72
+        self.assertEqual(outs[1].find(ONE + "Size").get("width"), "267.1")
+        self.assertIsNone(outs[2].find(ONE + "Size"))
+        self.assertEqual([c.tag.replace(ONE, "") for c in outs[1]], ["Position", "Size", "OEChildren"])
+
+    def test_marker_resets_list_nesting_and_title_detection(self):
+        t = m.parse_blocks("<!-- box x=1in y=1in -->\n\n- a\n\n<!-- box x=5in y=1in -->\n\n    - b")
+        self.assertEqual([(n.box, n.html) for n in t], [((1.0, 1.0, None), ""), (None, "a"),
+                                                       ((5.0, 1.0, None), ""), (None, "b")])
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "p.md")
+            f.write_text("<!-- box x=1in y=1in -->\n# Heading title\n\ntext", encoding="utf-8")
+            title, *_, xml = m.convert_page(f)
+            self.assertEqual(title, "Heading title")
+            self.assertEqual(xml.count("Heading title"), 1)
+
+    def test_other_comments_and_bad_markers_stay_text(self):
+        self.assertIn("&lt;!-- box x=-1in", page("<!-- box x=-1in y=2in -->")[0])
+        self.assertIn("&lt;!-- note --&gt;", page("<!-- note -->")[0])
+
+
 class Images(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -250,6 +279,7 @@ class RoundTrip(unittest.TestCase):
                 self.assertEqual(len(links), len(list(root.iter(ONE + "Image"))), f.name)  # every image arrives
                 body = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", body)
                 body = re.sub(r"</?(?:u|mark|span|p)\b[^>]*>", " ", body)  # formatting tags, not words
+                body = re.sub(r"<!-- box [^>]*-->", " ", body)  # layout markers, not words
                 text = " ".join(re.sub(r"<(?:a href=\"([^\"]*)\")?[^>]*>", r" \1 ", t.text or "")
                                 for t in root.iter(ONE + "T"))
                 import html

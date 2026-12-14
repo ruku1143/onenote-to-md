@@ -376,6 +376,7 @@ K_PAGEKIDS, K_PAGEMETA = 0x2C001D63, 0x24003442
 K_CACHEDTITLE, K_LEVEL = 0x1C001CF3, 0x14001DFF
 K_MODIFIED, K_CREATED_FT = 0x14001D7A, 0x18001C65
 K_OFFX, K_OFFY = 0x14001C14, 0x14001C15
+K_MAXWIDTH, K_WIDTH_SET = 0x14001C1B, 0x08001CBD
 K_ALT, K_IMGNAME, K_FILENAME = 0x1C001E58, 0x1C001DD7, 0x1C001D9C
 K_PICTURE, K_COLOR, K_HIGHLIGHT, K_ALIGN = 0x20001C3F, 0x14001C0C, 0x14001C0D, 0x0C003477
 
@@ -731,6 +732,16 @@ def _page_title(sp, page_obj):
     return ""
 
 
+def _inches(v):
+    return ("%.2f" % v).rstrip("0").rstrip(".") + "in"
+
+
+def box_marker(x, y, w=None):
+    """Position of one text box / picture on the page, as a Markdown comment md2one understands."""
+    return "<!-- box x=%s y=%s%s -->" % (_inches(max(0.0, x)), _inches(max(0.0, y)),
+                                          " w=%s" % _inches(w) if w and w > 0 else "")
+
+
 def render_page(sp, stats, meta):
     pg = Page()
     manifest = sp.objs.get(sp.roots.get(1))
@@ -756,14 +767,22 @@ def render_page(sp, stats, meta):
     r = Renderer(sp, stats)
     kids = [c for c in _kids(sp, page_obj, K_ELEM) if c.jcid != J_TITLE]
 
-    def pos(o):
-        def f(k):
-            v = o.props.get(k)
-            return struct.unpack("<f", bytes(v))[0] if v and len(v) == 4 else 0.0
-        return (round(f(K_OFFY), 1), f(K_OFFX))
+    def f(o, k):
+        v = o.props.get(k)
+        return struct.unpack("<f", bytes(v))[0] if isinstance(v, (bytes, bytearray)) and len(v) == 4 else 0.0
 
+    def pos(o):
+        return (round(f(o, K_OFFY), 1), f(o, K_OFFX))
+
+    multi = len(kids) > 1
     for c in sorted(kids, key=pos):
+        if multi:  # several boxes on the page: record where each one sits (units are half-inches)
+            r.add("box", box_marker(f(c, K_OFFX) / 2, f(c, K_OFFY) / 2,
+                                    f(c, K_MAXWIDTH) / 2 if c.props.get(K_WIDTH_SET) else None))
+        n = len(r.blocks)
         r.node(c)
+        if multi and len(r.blocks) == n:  # box rendered nothing (e.g. empty outline): drop its marker
+            r.blocks.pop()
     pg.md = r.text()
     return pg
 
