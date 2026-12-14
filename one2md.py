@@ -3,7 +3,7 @@
 """
 one2md.py - convert OneNote .one section files to Markdown.
 
-  * Pure Python 3.9+, standard library only, no third-party packages.
+  * Pure Python 3.10+, standard library only, no third-party packages.
   * Fully offline: opens no sockets, spawns no processes, never writes next to the inputs.
   * Read-only on the input; writes only inside the output folder you name.
   * Does not need OneNote installed. Works on any OS.

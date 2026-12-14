@@ -7,7 +7,7 @@ Bug reports and pull requests are welcome.
   from your own notes to issues or pull requests. Reproduce problems with a small test file, or
   describe the structure (for example "a table inside a numbered list") instead.
 * **Standard library only.** `one2md.py` and `md2one.py` must keep working with a plain
-  Python 3.9+ install: no third-party packages.
+  Python 3.10+ install: no third-party packages.
 * **Offline and read-only.** No network access, no subprocesses, and no writes outside the output
   folder. See "Safety properties" in the README.
 * `import-to-onenote.ps1` must stay ASCII-only and must never open, change or delete an existing

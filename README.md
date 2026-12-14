@@ -1,7 +1,7 @@
 # onenote-to-md
 
 Convert OneNote `.one` section files to Markdown. Offline, read-only on your files, one Python file,
-standard library only (Python 3.9+). No OneNote install, no Microsoft account, no network, no pandoc.
+standard library only (Python 3.10+). No OneNote install, no Microsoft account, no network, no pandoc.
 
 ```
 python one2md.py INPUT OUTPUT_DIR
