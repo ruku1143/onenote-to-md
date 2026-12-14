@@ -12,6 +12,7 @@
   powershell -ExecutionPolicy Bypass -File import-to-onenote.ps1 -Stage stage -Notebook "C:\OneNoteImport\My notes" -DryRun
   powershell -ExecutionPolicy Bypass -File import-to-onenote.ps1 -Stage stage -Notebook "C:\OneNoteImport\My notes"
 #>
+# SPDX-License-Identifier: MIT
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Stage,

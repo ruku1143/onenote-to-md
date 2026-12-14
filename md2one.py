@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """
 md2one.py - prepare a folder of Markdown files for import into OneNote (step 1 of 2).
 
-  * Pure Python 3.9+, standard library only. Offline: opens no sockets, spawns no processes.
+  * Pure Python 3.10+, standard library only. Offline: opens no sockets, spawns no processes.
   * Reads only the Markdown folder; writes only inside the staging folder you name.
 
 Usage
